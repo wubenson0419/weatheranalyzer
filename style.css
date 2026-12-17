@@ -49,3 +49,7 @@ th{color:var(--sub);font-weight:500}
 .ck i{font-style:normal;font-weight:700;width:20px;flex:none;text-align:center}.ck .ok{color:var(--ok)}.ck .warn{color:var(--warn)}.ck .bad{color:var(--bad)}
 .ck b{display:block;font-weight:600}.ck span{font-size:12.5px;color:var(--sub)}
 footer{text-align:center;color:var(--sub);font-size:12px;padding:20px}
+h3{font-size:15px;margin:22px 0 0;color:#cbd5e1}
+.mono{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12.5px;color:#a5f3c4;word-break:break-all;margin:0}
+#btStep{font:inherit;font-size:13px;background:var(--card2);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:3px 6px}
+.empty{margin-top:12px}
