@@ -80,6 +80,7 @@ time,temp_C,humidity_pct,pressure_hPa,wind_mps,msp_vcc_V,msp_chip_C
 index.html     頁面
 style.css      樣式
 app.js         讀 CSV、驗證、統計、畫圖、匯出
+bx.js          中文斷行（BudouX 繁中模型，vendor/budoux-zh-hant.js，Apache 2.0 © Google）
 model.js       預測模型：匯入 model.json、重算驗證、係數紀錄、回測（算法和 ESP32 相同）
 favicon.svg    圖示
 sample/        範例資料（2026-12-17 整夜 8.5 小時的 CSV，和用同一份資料建的 model.json、model_history.csv）
