@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>手機定位 · 氣象站</title>
+<link rel="icon" href="favicon.svg">
+<link rel="stylesheet" href="style.css">
+<style>
+ main{max-width:520px;padding-top:24px}
+ .big{font-size:22px;font-weight:700;margin:6px 0 2px}
+ label{display:block;font-size:14px;color:var(--sub);margin-top:14px}
+ input{width:100%;box-sizing:border-box;font:inherit;font-size:16px;background:var(--card2);color:var(--text);border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin-top:6px}
+ .btn{width:100%;margin-top:14px}
+</style>
+</head>
+<body>
+<main>
+ <h2>手機定位</h2>
+ <div class="card">
+  <p class="note" style="margin-top:0">按下面的按鈕，瀏覽器會問「是否允許存取位置」，按允許後會查出這裡的地區名稱，再帶回氣象站設定。位置只會送到你的氣象站，這個網站不會存。</p>
+  <button class="btn" id="go">取得目前位置</button>
+  <div id="out" style="display:none">
+   <div class="big" id="xy">--</div>
+   <div class="note" id="acc"></div>
+   <label>地區名稱（可以改）<input id="name" autocomplete="off"></label>
+   <button class="btn" id="back">回到氣象站並設定</button>
+  </div>
+  <p class="note" id="msg"></p>
+ </div>
+ <p class="note">要回到的氣象站：<span id="dest" class="mono"></span></p>
+</main>
+<script src="vendor/budoux-zh-hant.js" defer></script>
+<script src="bx.js" defer></script>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+// 只允許回到區網裡的氣象站（避免被拿來把位置送到別的網站）
+const raw = new URLSearchParams(location.search).get('back') || '';
+const ok = /^https?:\/\/(192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|[a-z0-9-]+\.local)(:\d+)?$/i.test(raw);
+const back = ok ? raw : 'http://192.168.4.1';
+$('dest').textContent = back;
+const twFix = t => String(t || '').replace(/台湾|台灣/g, '臺灣').replace(/臺灣省/g, '臺灣');
+let pos = null;
+$('go').onclick = () => {
+  if (!navigator.geolocation) { $('msg').textContent = '這個瀏覽器不支援定位'; return; }
+  $('msg').textContent = '定位中…（請在跳出的視窗按「允許」）';
+  navigator.geolocation.getCurrentPosition(async p => {
+    pos = p.coords;
+    $('out').style.display = '';
+    $('xy').textContent = pos.latitude.toFixed(4) + ', ' + pos.longitude.toFixed(4);
+    $('acc').textContent = '準確度約 ' + Math.round(pos.accuracy) + ' 公尺';
+    $('name').value = '目前位置';
+    $('msg').textContent = '查地區名稱中…';
+    try {   // 反查地名：OpenStreetMap Nominatim
+      const r = await fetch('https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=14&accept-language=zh-TW&lat=' + pos.latitude + '&lon=' + pos.longitude);
+      const a = (await r.json()).address || {};
+      const city = a.city || a.county || a.state || '', dist = a.city_district || a.suburb || a.town || a.district || a.village || '';
+      const n = twFix(city + (dist && dist !== city ? dist : ''));
+      if (n) $('name').value = n;
+      $('msg').textContent = '';
+    } catch (e) { $('msg').textContent = '查不到地區名稱，可以自己填'; }
+  }, e => {
+    $('msg').textContent = e.code === 1 ? '你拒絕了位置存取。要重新允許：到瀏覽器（或 iPhone「設定 → 隱私權 → 定位服務」）把這個網站改成允許。' : '定位失敗：' + e.message;
+  }, { enableHighAccuracy: true, timeout: 20000, maximumAge: 60000 });
+};
+$('back').onclick = () => {
+  if (!pos) return;
+  const n = $('name').value.trim().slice(0, 40) || '手機定位';
+  location.href = back + '/?setloc=' + pos.latitude.toFixed(5) + ',' + pos.longitude.toFixed(5) + '&name=' + encodeURIComponent(n) + '#mg';
+};
+</script>
+</body>
+</html>

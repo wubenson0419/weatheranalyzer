@@ -8,7 +8,12 @@ const MV = [
   { k: 'press', n: '海平面氣壓', u: 'hPa', d: 2, c: '#a78bfa' },
 ];
 const CN = ['a', 'b', 'c1', 'c2', 'c3', 'c4'];
-const BIN_S = 300, NBIN = 288, MIN_BINS = 36, FULL_SPAN_H = 12, STEP_MIN = 15, STEPS = 12;
+const BIN_S = 300, NBIN = 288, MIN_BINS = 36, STEP_MIN = 15, STEPS = 12;
+// 可調參數（和 ESP32 predict.h 的 PredParams 相同；預設值也相同）
+const DEF = { tauFull: 12, tauTrend: 3, fullSpanH: 12, damp: 0.75, anchorH: 2, ridge: 0.001 };
+const PK = ['tauFull', 'tauTrend', 'fullSpanH', 'damp', 'anchorH', 'ridge'];   // 順序 = ESP32 網址 ?predcfg= 的順序
+const PN = { tauFull: '權重時間常數（完整）', tauTrend: '權重時間常數（趨勢）', fullSpanH: '完整模型門檻', damp: '阻尼趨勢', anchorH: '偏移衰減', ridge: 'Ridge' };
+const PU = { tauFull: '小時', tauTrend: '小時', fullSpanH: '小時', damp: '小時', anchorH: '小時', ridge: '× Σw' };
 let model = null, mhist = null, mVar = 'temp', hVar = 'temp', hWhat = 'b', bt = null, btVar = 'temp';
 
 // ---------- 和 ESP32 相同的算法 ----------
@@ -32,9 +37,9 @@ function solve(A, b) {                       // 高斯消去法（部分選主�
   return x;
 }
 // pts = [[t, y], …]；回傳 {coef, rmse}
-function fit(pts, full) {
+function fit(pts, full, P = DEF) {
   if (pts.length < MIN_BINS) return null;
-  const tau = full ? 12 : 3, nf = full ? 6 : 2;
+  const tau = full ? P.tauFull : P.tauTrend, nf = full ? 6 : 2;
   const A = Array.from({ length: nf }, () => new Array(nf).fill(0)), b = new Array(nf).fill(0);
   let ws = 0;
   pts.forEach(([t, y]) => {
@@ -42,20 +47,20 @@ function fit(pts, full) {
     for (let r = 0; r < nf; r++) { b[r] += w * f[r] * y; for (let c = 0; c < nf; c++) A[r][c] += w * f[r] * f[c]; }
     ws += w;
   });
-  for (let r = 1; r < nf; r++) A[r][r] += 1e-3 * ws;
+  for (let r = 1; r < nf; r++) A[r][r] += P.ridge * ws;
   const coef = solve(A, b);
   if (!coef) return null;
-  const rmse = Math.sqrt(mean(pts.map(([t, y]) => (y - modelAt(coef, full, t)) ** 2)));
+  const rmse = Math.sqrt(mean(pts.map(([t, y]) => (y - modelAt(coef, full, t, P)) ** 2)));
   return { coef, rmse };
 }
-function modelAt(coef, full, t) {
-  if (!full && t > 0) t = 0.75 * (1 - Math.exp(-t / 0.75));   // 阻尼趨勢
+function modelAt(coef, full, t, P = DEF) {
+  if (!full && t > 0) t = P.damp * (1 - Math.exp(-t / P.damp));   // 阻尼趨勢
   const f = feats(t, full);
   return coef.reduce((s, c, i) => s + c * f[i], 0);
 }
-function predict(coef, full, now, tH) {
-  const bias = now - modelAt(coef, full, 0);
-  return modelAt(coef, full, tH) + bias * Math.exp(-tH / 2);
+function predict(coef, full, now, tH, P = DEF) {
+  const bias = now - modelAt(coef, full, 0, P);
+  return modelAt(coef, full, tH, P) + bias * Math.exp(-tH / P.anchorH);
 }
 const tend = d => d >= 1.6 ? 1 : d <= -1.6 ? -1 : 0;
 // 週期項 → 振幅、最高點（相對建模時間幾小時）
@@ -83,7 +88,7 @@ async function addModelFiles(list) {
   for (const f of list) {
     try {
       const t = await f.text();
-      if (/\.json$/i.test(f.name)) model = readModel(t, f.name);
+      if (/\.json$/i.test(f.name)) { model = readModel(t, f.name); setParamInputs({ ...DEF, ...(model.params || {}) }); }
       else if (/^\uFEFF?time,uptime_s/.test(t)) mhist = readHistory(t);
       else if (/^#\s*model_made|^\uFEFF?t_hours/.test(t)) alert(f.name + '：訓練資料已經包含在 model.json 裡，匯入 model.json 就好');
       else { addFile(f.name, t); rebuild(); }                    // 一般的長期紀錄 CSV 交給上面的「檔案」區
@@ -96,13 +101,6 @@ const mdrop = $('mdrop');
 ['dragenter', 'dragover'].forEach(t => mdrop.addEventListener(t, e => { e.preventDefault(); mdrop.classList.add('over'); }));
 ['dragleave', 'drop'].forEach(t => mdrop.addEventListener(t, e => { e.preventDefault(); mdrop.classList.remove('over'); }));
 mdrop.addEventListener('drop', e => addModelFiles([...e.dataTransfer.files]));
-$('mSample').onclick = async () => {
-  try {
-    model = readModel(await (await fetch('sample/model.json')).text(), '範例：model.json');
-    mhist = readHistory(await (await fetch('sample/model_history.csv')).text());
-  } catch (e) { alert('範例載入失敗：' + e.message); }
-  renderModel();
-};
 
 // ---------- 畫面 ----------
 function hoursAxis(min, max) {
@@ -111,13 +109,13 @@ function hoursAxis(min, max) {
 function renderModel() {
   const box = $('mOut');
   if (!model) { box.className = 'empty'; box.innerHTML = '匯入 ESP32 網頁「預測 → 匯出模型」下載的 model.json（係數紀錄 model_history.csv 也可以一起放）'; renderHist(); return; }
-  const m = model, full = m.full, made = m.made || '（ESP32 當時沒有正確時間）';
+  const m = model, full = m.full, made = m.made || '（ESP32 當時沒有正確時間）', MP = { ...DEF, ...(m.params || {}) };
   const madeMs = m.made ? parseTime(m.made).ms : null;
   // 1. 重算
   const re = {};
   MV.forEach(v => {
     const pts = m.train.t.map((t, i) => [t, m.train[v.k][i]]).filter(p => p[1] != null);
-    re[v.k] = fit(pts, full);
+    re[v.k] = fit(pts, full, MP);
   });
   // 2. 係數表 + 驗證
   let allOk = true;
@@ -132,7 +130,7 @@ function renderModel() {
   }).join('');
   // 預測值也重算比一次
   let pdMax = 0;
-  MV.forEach(v => { const r = re[v.k]; if (!r) return; m.vars[v.k].pred.forEach((p, k) => { pdMax = Math.max(pdMax, Math.abs(predict(r.coef, full, m.vars[v.k].now, (k + 1) * STEP_MIN / 60) - p)); }); });
+  MV.forEach(v => { const r = re[v.k]; if (!r) return; m.vars[v.k].pred.forEach((p, k) => { pdMax = Math.max(pdMax, Math.abs(predict(r.coef, full, m.vars[v.k].now, (k + 1) * STEP_MIN / 60, MP) - p)); }); });
   if (pdMax > 0.02) allOk = false;
   // 3. 係數的意義
   const mean_ = MV.map(v => {
@@ -163,7 +161,7 @@ function renderModel() {
   const tr = m.train.t.map((t, i) => ({ x: t, y: m.train[v.k][i] })).filter(p => p.y != null);
   const t0 = Math.floor(Math.min(...m.train.t));
   const fitLine = [], predLine = [{ x: 0, y: esp.now }];
-  for (let t = t0; t <= 0.001; t += 0.25) fitLine.push({ x: t, y: modelAt(esp.coef, full, t) });
+  for (let t = t0; t <= 0.001; t += 0.25) fitLine.push({ x: t, y: modelAt(esp.coef, full, t, MP) });
   esp.pred.forEach((p, k) => predLine.push({ x: (k + 1) * STEP_MIN / 60, y: p }));
   chart('mChart', { type: 'line', data: { datasets: [
     { label: '訓練資料', type: 'scatter', data: tr, backgroundColor: v.c + '88', pointRadius: 2 },
@@ -200,16 +198,7 @@ function renderHist() {
 }
 
 // ---------- 回測：用 CSV 長期紀錄模擬「每隔一段時間建一次模型」，再和實際值對答案 ----------
-function binsAt(rows, i0, T0) {                // rows 依時間排序；i0 = T0 那一筆的索引
-  const B = Array.from({ length: NBIN }, () => ({ s: [0, 0, 0], n: [0, 0, 0] }));
-  for (let i = i0; i >= 0; i--) {
-    const ago = (T0 - rows[i].t) / 1000;
-    if (ago >= NBIN * BIN_S) break;
-    const b = B[Math.floor(ago / BIN_S)];
-    MV.forEach((v, j) => { const y = rows[i].v[v.k]; if (y != null) { b.s[j] += y; b.n[j]++; } });
-  }
-  return B;
-}
+// 先把每個時間點的 5 分鐘平均、實際值算好（和參數無關），之後換參數只要重新擬合，自動調整才跑得快
 function actual(rows, T, j) {                    // T 前後 150 秒的平均
   let lo = 0, hi = rows.length;
   while (lo < hi) { const mid = (lo + hi) >> 1; if (rows[mid].t < T - 150e3) lo = mid + 1; else hi = mid; }
@@ -217,49 +206,111 @@ function actual(rows, T, j) {                    // T 前後 150 秒的平均
   for (let i = lo; i < rows.length && rows[i].t <= T + 150e3; i++) { const y = rows[i].v[MV[j].k]; if (y != null) { s += y; n++; } }
   return n ? s / n : null;
 }
-function backtest(stepMin) {
+function prepare(stepMin) {
   const rows = merged.filter(r => !r.flagged);
   if (rows.length < 300) return { err: '資料太少：至少要幾個小時的 1 分鐘紀錄' };
-  const out = { n1: 0, n3: 0, m1: [0, 0, 0], p1: [0, 0, 0], m3: [0, 0, 0], p3: [0, 0, 0], tm: 0, tp: 0, tn: 0, series: [], fullN: 0 };
-  const first = rows[0].t, last = rows[rows.length - 1].t;
+  const out = [], first = rows[0].t, last = rows[rows.length - 1].t;
   let i0 = 0;
   for (let T0 = first + 3 * 3600e3; T0 <= last - 3600e3; T0 += stepMin * 60e3) {
     while (i0 + 1 < rows.length && rows[i0 + 1].t <= T0) i0++;
     if (T0 - rows[i0].t > 300e3) continue;                     // 這時候沒資料（中斷）
-    const B = binsAt(rows, i0, T0);
+    const B = Array.from({ length: NBIN }, () => ({ s: [0, 0, 0], n: [0, 0, 0] }));
+    for (let i = i0; i >= 0; i--) {
+      const ago = (T0 - rows[i].t) / 1000;
+      if (ago >= NBIN * BIN_S) break;
+      const b = B[Math.floor(ago / BIN_S)];
+      MV.forEach((v, j) => { const y = rows[i].v[v.k]; if (y != null) { b.s[j] += y; b.n[j]++; } });
+    }
     let nb = 0, oldest = -1;
     B.forEach((b, i) => { if (b.n[2]) { nb++; oldest = i; } });
     if (nb < MIN_BINS) continue;
-    const full = (oldest + 1) * BIN_S / 3600 >= FULL_SPAN_H;
-    if (full) out.fullN++;
-    const now = [], pred1 = [], pred3 = [];
-    let ok = true;
-    MV.forEach((v, j) => {
-      const pts = []; B.forEach((b, i) => { if (b.n[j]) pts.push([-(i * BIN_S + BIN_S / 2) / 3600, b.s[j] / b.n[j]]); });
-      const f = fit(pts, full), y0 = rows[i0].v[v.k];
-      if (!f || y0 == null) { ok = false; return; }
-      now[j] = y0; pred1[j] = predict(f.coef, full, y0, 1); pred3[j] = predict(f.coef, full, y0, 3);
-    });
-    if (!ok) continue;
-    const a1 = [0, 1, 2].map(j => actual(rows, T0 + 3600e3, j)), a3 = [0, 1, 2].map(j => actual(rows, T0 + 3 * 3600e3, j));
-    if (a1.every(x => x != null)) { out.n1++; for (let j = 0; j < 3; j++) { out.m1[j] += Math.abs(pred1[j] - a1[j]); out.p1[j] += Math.abs(now[j] - a1[j]); } }
-    if (a3.every(x => x != null)) {
-      out.n3++; for (let j = 0; j < 3; j++) { out.m3[j] += Math.abs(pred3[j] - a3[j]); out.p3[j] += Math.abs(now[j] - a3[j]); }
-      const real = tend(a3[2] - now[2]), past = actual(rows, T0 - 3 * 3600e3, 2);
-      out.tn++; if (tend(pred3[2] - now[2]) === real) out.tm++;
-      if (past != null && tend(now[2] - past) === real) out.tp++;
-    }
-    out.series.push({ T0, now, pred3, a3, full });
+    const pts = [0, 1, 2].map(j => { const p = []; B.forEach((b, i) => { if (b.n[j]) p.push([-(i * BIN_S + BIN_S / 2) / 3600, b.s[j] / b.n[j]]); }); return p; });
+    const now = MV.map(v => rows[i0].v[v.k]);
+    if (now.some(x => x == null)) continue;
+    out.push({ T0, pts, now, spanH: (oldest + 1) * BIN_S / 3600,
+      a1: [0, 1, 2].map(j => actual(rows, T0 + 3600e3, j)), a3: [0, 1, 2].map(j => actual(rows, T0 + 3 * 3600e3, j)), past: actual(rows, T0 - 3 * 3600e3, 2) });
   }
-  ['m1', 'p1'].forEach(k => out[k] = out[k].map(x => out.n1 ? x / out.n1 : null));
-  ['m3', 'p3'].forEach(k => out[k] = out[k].map(x => out.n3 ? x / out.n3 : null));
-  return out;
+  return { list: out };
+}
+function evaluate(prep, P) {
+  const o = { n1: 0, n3: 0, m1: [0, 0, 0], p1: [0, 0, 0], m3: [0, 0, 0], p3: [0, 0, 0], tm: 0, tp: 0, tn: 0, series: [], fullN: 0, P };
+  for (const x of prep.list) {
+    const full = x.spanH >= P.fullSpanH;
+    const fs = x.pts.map(p => fit(p, full, P));
+    if (fs.some(f => !f)) continue;
+    if (full) o.fullN++;
+    const pred1 = fs.map((f, j) => predict(f.coef, full, x.now[j], 1, P)), pred3 = fs.map((f, j) => predict(f.coef, full, x.now[j], 3, P));
+    if (x.a1.every(v => v != null)) { o.n1++; for (let j = 0; j < 3; j++) { o.m1[j] += Math.abs(pred1[j] - x.a1[j]); o.p1[j] += Math.abs(x.now[j] - x.a1[j]); } }
+    if (x.a3.every(v => v != null)) {
+      o.n3++; for (let j = 0; j < 3; j++) { o.m3[j] += Math.abs(pred3[j] - x.a3[j]); o.p3[j] += Math.abs(x.now[j] - x.a3[j]); }
+      const real = tend(x.a3[2] - x.now[2]);
+      o.tn++; if (tend(pred3[2] - x.now[2]) === real) o.tm++;
+      if (x.past != null && tend(x.now[2] - x.past) === real) o.tp++;
+    }
+    o.series.push({ T0: x.T0, pred3, full });
+  }
+  ['m1', 'p1'].forEach(k => o[k] = o[k].map(v => o.n1 ? v / o.n1 : null));
+  ['m3', 'p3'].forEach(k => o[k] = o[k].map(v => o.n3 ? v / o.n3 : null));
+  // 分數 = 模型誤差 ÷ 不預測誤差，三個變數、1 和 3 小時平均；小於 1 代表比不預測好
+  const r = [];
+  for (let j = 0; j < 3; j++) { if (o.n1 && o.p1[j] > 1e-9) r.push(o.m1[j] / o.p1[j]); if (o.n3 && o.p3[j] > 1e-9) r.push(o.m3[j] / o.p3[j]); }
+  o.score = r.length ? mean(r) : null;
+  return o;
+}
+
+// 參數輸入框
+$('btParams').innerHTML = PK.map(k => '<label>' + PN[k] + '<input type="number" step="any" id="bp-' + k + '"><small>' + PU[k] + '</small></label>').join('');
+function setParamInputs(P) { PK.forEach(k => $('bp-' + k).value = P[k]); }
+function getParamInputs() { const P = {}; for (const k of PK) { const v = parseFloat($('bp-' + k).value); if (!isFinite(v) || v <= 0 && k !== 'ridge' || v < 0) return null; P[k] = v; } return P; }
+setParamInputs(DEF);
+$('btDef').onclick = () => setParamInputs(model && model.params ? { ...DEF, ...model.params } : DEF);
+let prep = null, prepStep = null, tune = null;
+function needPrep() {
+  const st = +$('btStep').value;
+  if (!prep || prepStep !== st) { prep = prepare(st); prepStep = st; }
+  return prep;
 }
 $('btRun').onclick = () => {
   if (!merged.length) { $('btOut').className = 'empty'; $('btOut').innerHTML = '先在最上面「檔案」載入 CSV 長期紀錄'; return; }
+  const P = getParamInputs();
+  if (!P) { $('btOut').className = 'empty'; $('btOut').innerHTML = '參數要是正數'; return; }
   $('btOut').className = 'empty'; $('btOut').innerHTML = '計算中…';
-  setTimeout(() => { bt = backtest(+$('btStep').value); renderBt(); }, 30);
+  setTimeout(() => { const pr = needPrep(); bt = pr.err ? { err: pr.err } : evaluate(pr, P); renderBt(); }, 30);
 };
+// 自動調整：把常見的參數組合都回測一遍，找分數最低（最準）的
+// 試的組合（81 組）；ridge 和完整模型門檻影響小，用目前輸入框的值
+const TUNE = { tauFull: [6, 12, 24], tauTrend: [1.5, 3, 6], damp: [0.5, 1, 2], anchorH: [1, 2, 4] };
+$('btTune').onclick = () => {
+  if (!merged.length) { $('btOut').className = 'empty'; $('btOut').innerHTML = '先在最上面「檔案」載入 CSV 長期紀錄'; return; }
+  const pr = needPrep();
+  if (pr.err) { bt = { err: pr.err }; renderBt(); return; }
+  const combos = [];
+  const base = getParamInputs() || DEF;
+  for (const a of TUNE.tauFull) for (const b of TUNE.tauTrend) for (const c of TUNE.damp) for (const d of TUNE.anchorH)
+    combos.push({ tauFull: a, tauTrend: b, damp: c, anchorH: d, ridge: base.ridge, fullSpanH: base.fullSpanH });
+  const res = [], btn = $('btTune');
+  btn.disabled = true;
+  let i = 0;
+  const step = () => {      // 分批跑，畫面不會卡住
+    const t0 = performance.now();
+    while (i < combos.length && performance.now() - t0 < 40) { const r = evaluate(pr, combos[i++]); if (r.score != null) res.push(r); }
+    $('btOut').className = 'empty'; $('btOut').innerHTML = '自動調整中… ' + i + ' / ' + combos.length;
+    if (i < combos.length) { setTimeout(step, 0); return; }
+    btn.disabled = false;
+    res.sort((a, b) => a.score - b.score);
+    const cur = evaluate(pr, getParamInputs() || DEF);
+    tune = { top: res.slice(0, 5), cur, n: combos.length };
+    setParamInputs(res[0].P);
+    bt = res[0];
+    renderBt();
+  };
+  step();
+};
+function predcfgUrl(P) {
+  let base = ($('btEsp').value.trim() || 'http://192.168.4.1').replace(/\/+$/, '');
+  if (!/^https?:\/\//.test(base)) base = 'http://' + base;
+  return base + '/?predcfg=' + PK.map(k => P[k]).join(',') + '#mg';
+}
 function renderBt() {
   const box = $('btOut');
   if (!bt) return;
@@ -268,13 +319,24 @@ function renderBt() {
   box.className = '';
   const cell = (m, p) => m == null ? '<td>--</td><td>--</td>' : '<td' + (m <= p ? ' style="color:var(--ok);font-weight:700"' : '') + '>' + m.toFixed(3) + '</td><td' + (p < m ? ' style="color:var(--ok);font-weight:700"' : '') + '>' + p.toFixed(3) + '</td>';
   const pct = (a, n) => n ? Math.round(a / n * 100) + '%' : '--';
-  box.innerHTML = '<div class="kpis"><div class="kpi"><span>建模次數</span><b>' + bt.series.length + '</b><small>其中完整模型 ' + bt.fullN + ' 次</small></div>' +
-    '<div class="kpi"><span>對答案（1／3 小時）</span><b>' + bt.n1 + '／' + bt.n3 + '</b><small>次</small></div>' +
+  const pstr = P => PK.map(k => PN[k] + ' ' + P[k]).join('、');
+  let tuneHtml = '';
+  if (tune && tune.top[0] === bt) {
+    tuneHtml = '<div class="card tbl"><div class="ch-hd"><b>自動調整結果（試了 ' + tune.n + ' 組）</b></div><table><thead><tr><th>#</th><th>分數</th>' + PK.map(k => '<th>' + PN[k] + '</th>').join('') + '</tr></thead><tbody>' +
+      tune.top.map((r, i) => '<tr><td>' + (i + 1) + '</td><td' + (i ? '' : ' style="color:var(--ok);font-weight:700"') + '>' + r.score.toFixed(3) + '</td>' + PK.map(k => '<td>' + r.P[k] + '</td>').join('') + '</tr>').join('') +
+      '<tr><td>原本</td><td>' + (tune.cur.score == null ? '--' : tune.cur.score.toFixed(3)) + '</td>' + PK.map(k => '<td>' + tune.cur.P[k] + '</td>').join('') + '</tr></tbody></table>' +
+      '<p class="note">分數 = 模型誤差 ÷ 不預測的誤差（溫濕壓、1 和 3 小時平均），越小越好，小於 1 才算比不預測準。最好的那組已經填進上面的參數。' +
+      (tune.top[0].score >= 1 ? '<b>最好的一組也沒有比不預測準（分數 ≥ 1），通常是資料太少、還不到 12 小時，建議先別套用，累積更多資料再調。</b>' : tune.cur.score != null && tune.top[0].score > tune.cur.score - 0.01 ? '<b>和原本差不多，不一定要改。</b>' : '') + '資料越多（建議 2 天以上）結果越可信；資料少時容易「只對這幾天準」。</p>' +
+      '<a class="btn" style="display:block;text-align:center;text-decoration:none;margin-top:6px" href="' + esc(predcfgUrl(tune.top[0].P)) + '">套用到 ESP32（會開氣象站網頁，填好參數）</a>' +
+      '<p class="note">要和氣象站在同一個網路（或連著它的熱點）才打得開。</p></div>';
+  }
+  box.innerHTML = tuneHtml + '<div class="kpis"><div class="kpi"><span>建模次數</span><b>' + bt.series.length + '</b><small>其中完整模型 ' + bt.fullN + ' 次</small></div>' +
+    '<div class="kpi"><span>分數（越小越好）</span><b>' + (bt.score == null ? '--' : bt.score.toFixed(3)) + '</b><small>模型誤差 ÷ 不預測誤差</small></div>' +
     '<div class="kpi"><span>氣壓趨勢猜中：模型</span><b>' + pct(bt.tm, bt.tn) + '</b><small>' + bt.tm + '/' + bt.tn + '（預測的未來 3 小時）</small></div>' +
     '<div class="kpi"><span>氣壓趨勢猜中：MSP430 做法</span><b>' + pct(bt.tp, bt.tn) + '</b><small>' + bt.tp + '/' + bt.tn + '（把過去 3 小時當未來）</small></div></div>' +
     '<div class="card tbl"><div class="ch-hd"><b>平均絕對誤差（越小越好，綠色 = 較好）</b></div><table><thead><tr><th>變數</th><th>1 小時後 模型</th><th>1 小時後 不預測</th><th>3 小時後 模型</th><th>3 小時後 不預測</th></tr></thead><tbody>' +
     MV.map((v, j) => '<tr><td>' + v.n + '（' + v.u + '）</td>' + cell(bt.m1[j], bt.p1[j]) + cell(bt.m3[j], bt.p3[j]) + '</tr>').join('') + '</tbody></table>' +
-    '<p class="note">「不預測」= 假設 1／3 小時後和現在一樣。模型誤差比它小，才代表預測有用。資料不到 12 小時的時間點只用趨勢，通常比較差；建議載入 24 小時以上的資料。</p></div>' +
+    '<p class="note">參數：' + esc(pstr(bt.P)) + '。「不預測」= 假設 1／3 小時後和現在一樣。</p></div>' +
     '<div class="card"><div class="ch-hd"><b id="btTitle">--</b><button class="mini" data-png="btChart">存成圖片</button></div><div class="chips" id="btChips"></div><div class="cv tall"><canvas id="btChart"></canvas></div>' +
     '<div class="legend"><span>實線 = 實際值</span><span>點 = 3 小時前模型預測的值（畫在被預測的時間）</span></div></div>';
   $('btChips').innerHTML = MV.map(v => '<button class="chip' + (v.k === btVar ? ' on' : '') + '" data-k="' + v.k + '" style="color:' + v.c + '">' + v.n + '</button>').join('');
@@ -291,5 +353,5 @@ function renderBt() {
 
 // 合併的資料變了 → 回測結果作廢
 const _renderAll = renderAll;
-renderAll = function (mds) { _renderAll(mds); if (bt) { bt = null; $('btOut').className = 'empty'; $('btOut').innerHTML = '資料變了，請重新按「開始回測」'; } };
+renderAll = function (mds) { _renderAll(mds); prep = null; tune = null; if (bt) { bt = null; $('btOut').className = 'empty'; $('btOut').innerHTML = '資料變了，請重新按「開始回測」'; } };
 renderModel();

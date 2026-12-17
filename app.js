@@ -346,7 +346,6 @@ const drop = $('drop');
 ['dragenter', 'dragover'].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.add('over'); }));
 ['dragleave', 'drop'].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.remove('over'); }));
 drop.addEventListener('drop', e => addFiles([...e.dataTransfer.files].filter(f => /\.csv$/i.test(f.name))));
-$('loadSample').onclick = async () => { const r = await fetch('sample/2026-12-17_overnight.csv'); addFile('範例：2026-12-17 整夜', await r.text()); rebuild(); };
 
 // ---------- 匯出 ----------
 function download(name, data, type) {
