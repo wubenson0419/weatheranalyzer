@@ -11,6 +11,7 @@
 <script src="vendor/budoux-zh-hant.js" defer></script>
 <script src="bx.js" defer></script>
 <script src="app.js" defer></script>
+<script src="mx.js" defer></script>
 <script src="model.js" defer></script>
 </head>
 <body>
@@ -18,14 +19,15 @@
  <div class="in">
   <div class="brand"><img src="favicon.svg" alt=""><h1>氣象站資料分析</h1><span id="sum" class="pill">還沒有資料</span></div>
   <nav id="nav">
-   <a href="#files" class="on">檔案</a><a href="#check">驗證</a><a href="#series">時間序列</a><a href="#stats">統計</a><a href="#compare">比較</a><a href="#model">模型</a><a href="#export">匯出</a>
+   <div class="modes"><button data-mode="data" class="on">資料分析</button><button data-mode="model">調預測模型</button></div>
+   <div class="subnav" id="subnav"><a href="#files" class="on">檔案</a><a href="#check">驗證</a><a href="#series">時間序列</a><a href="#stats">統計</a><a href="#compare">比較</a><a href="#export">匯出</a></div>
   </nav>
  </div>
 </header>
 
 <main>
 <!-- ===== 檔案 ===== -->
-<section id="files">
+<section id="files" data-mode="data">
  <h2>檔案</h2>
  <label class="drop" id="drop">
   <input type="file" id="fileIn" accept=".csv,text/csv" multiple hidden>
@@ -34,17 +36,17 @@
   <span>可以一次放好幾個（例如連續幾晚的紀錄），會自動合併、去掉重複的時間</span>
  </label>
  <div id="fileList"></div>
- <p class="note">檔案只在你的瀏覽器裡分析，不會上傳到任何地方。格式是 ESP32 網頁「原始 → CSV（長期）」下載的檔案。</p>
+ <p class="note">檔案只在你的瀏覽器裡分析，不會上傳到任何地方。格式是氣象站網頁「資料」頁「CSV（長期）」按鈕下載的檔案。</p>
 </section>
 
 <!-- ===== 驗證 ===== -->
-<section id="check">
+<section id="check" data-mode="data">
  <h2>驗證<select id="ckSel"></select></h2>
  <div id="ckOut" class="empty">載入 CSV 後顯示</div>
 </section>
 
 <!-- ===== 時間序列 ===== -->
-<section id="series">
+<section id="series" data-mode="data">
  <h2>時間序列</h2>
  <div class="chips" id="serChips"></div>
  <div class="card"><div class="ch-hd"><b id="serTitle">--</b><button class="mini" data-png="serChart">存成圖片</button></div><div class="cv tall"><canvas id="serChart"></canvas></div>
@@ -56,7 +58,7 @@
 </section>
 
 <!-- ===== 統計 ===== -->
-<section id="stats">
+<section id="stats" data-mode="data">
  <h2>統計</h2>
  <div class="kpis" id="kpis"></div>
  <div class="card tbl"><table><thead><tr><th>項目</th><th>最低</th><th>平均</th><th>中位數</th><th>最高</th><th>標準差</th><th>雜訊</th><th>筆數</th></tr></thead><tbody id="statTb"></tbody></table></div>
@@ -72,7 +74,7 @@
 </section>
 
 <!-- ===== 比較 ===== -->
-<section id="compare">
+<section id="compare" data-mode="data">
  <h2>比較</h2>
  <div class="chips" id="cmpChips"></div>
  <div class="chips" id="cmpMode"><button class="chip on" data-m="tod">依時刻（0～24 時）</button><button class="chip" data-m="elapsed">依經過時間</button></div>
@@ -81,32 +83,62 @@
  <p class="note">每個檔案一條線。「依時刻」把不同天疊在同一個 0～24 時的軸上，看得出每天同一時間的差別。</p>
 </section>
 
-<!-- ===== 模型 ===== -->
-<section id="model">
- <h2>預測模型</h2>
- <label class="drop" id="mdrop">
-  <input type="file" id="mIn" accept=".json,.csv,application/json,text/csv" multiple hidden>
-  <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-  <b>選擇或拖曳 model.json／model_history.csv</b>
-  <span>ESP32 網頁「預測 → 匯出模型」下載的檔案；網站會用同一套算法重算一次，驗證係數</span>
- </label>
- <div id="mOut" class="empty"></div>
- <h3>係數紀錄</h3>
- <div id="mhOut" class="empty"></div>
- <h3>回測（用「檔案」區載入的 CSV）</h3>
- <div class="card"><div class="ch-hd" style="flex-wrap:wrap"><span class="note" style="margin:0">每隔
-  <select id="btStep"><option value="10">10 分鐘</option><option value="30" selected>30 分鐘</option><option value="60">1 小時</option></select>
-  模擬 ESP32 建一次模型，預測 1／3 小時後，再和 CSV 裡的實際值比</span></div>
-  <div class="bp" id="btParams"></div>
-  <div class="bp-btns"><button class="btn" id="btRun">用這組參數回測</button><button class="btn" id="btTune">自動調整（找最準的參數）</button><button class="btn ghost" id="btDef">參數重設</button></div>
-  <label class="bp-esp">氣象站網址（套用參數用）<input id="btEsp" value="http://192.168.4.1" autocomplete="off"></label>
+<!-- ===== 模型（調預測模型）===== -->
+<section id="model" data-mode="model">
+ <h2>調預測模型</h2>
+ <div class="card intro">
+  <p class="mx1">ESP32 的預測模型有 6 個可以調的參數，例如「要看多久以前的資料」。這一頁用你的長期資料<b>假裝回到過去預測很多次</b>，看哪一組參數猜得最準，再一鍵套回 ESP32。</p>
+  <ol class="wz-ov" id="wzOv"><li data-s="1"><a href="#wz1">放入資料</a></li><li data-s="2"><a href="#wz2">看懂模型</a></li><li data-s="3"><a href="#wz3">找最好的參數</a></li><li data-s="4"><a href="#wz4">套用到 ESP32</a></li></ol>
  </div>
- <div id="btOut" class="empty">載入 CSV 後按「開始回測」</div>
- <p class="note">調整流程：匯入 model.json 驗證算法一致 → 在「檔案」載入 2 天以上的 CSV → 按「自動調整」→ 按「套用到 ESP32」。模型：加權最小平方法線性迴歸（統計模型，不是深度學習）。資料滿 12 小時：y = a + b·t + 24 小時週期 + 12 小時週期；不到 12 小時只用 a + b·t 的阻尼趨勢。越新的資料權重越大。詳細說明在 README。</p>
+
+ <div class="wz" id="wz1">
+  <div class="wz-h"><b class="wz-n">1</b><div><h3>放入資料</h3><p>把從氣象站網頁下載的檔案拖進來，可以一次放好幾個。</p></div></div>
+  <label class="drop" id="mdrop">
+   <input type="file" id="mIn" accept=".json,.csv,application/json,text/csv" multiple hidden>
+   <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+   <b>選擇或拖曳檔案</b>
+   <span>長期紀錄 CSV（必要）＋ model.json（建議）＋ model_history.csv（可選）</span>
+  </label>
+  <div class="wz-list">
+   <div><span>長期紀錄 CSV</span><b id="s1csv">還沒放</b><small>氣象站網頁「資料」頁的「CSV（長期）」按鈕下載。建議 2 天以上，越多越準。</small></div>
+   <div><span>model.json</span><b id="s1m">還沒放</b><small>「預測 → 模型怎麼算」最下面「模型」按鈕下載。第 2 步要用。</small></div>
+  </div>
+  <p class="note">檔案只在你的瀏覽器裡分析，不會上傳。手機連著氣象站熱點時沒有網路：先在氣象站網頁下載檔案，再換回有網路的 Wi-Fi 開這個網站。</p>
+ </div>
+
+ <div class="wz" id="wz2">
+  <div class="wz-h"><b class="wz-n">2</b><div><h3>看懂模型</h3><p>用 model.json 裡的真實資料，一步一步畫出 ESP32 是怎麼算出預測的。</p></div></div>
+  <div class="card mx" id="mxBox"><div class="empty">放入 model.json 後顯示</div></div>
+  <details class="card fold"><summary>驗證：網站用同一套算法重算，和 ESP32 的結果比對</summary><div id="mOut"></div></details>
+  <details class="card fold"><summary>係數紀錄（model_history.csv）：模型隨時間怎麼變</summary><div id="mhOut"></div></details>
+ </div>
+
+ <div class="wz" id="wz3">
+  <div class="wz-h"><b class="wz-n">3</b><div><h3>找最好的參數</h3><p>每隔一段時間，假裝自己是那時候的 ESP32 做一次預測，1、3 小時後拿 CSV 裡真的數字對答案。</p></div></div>
+  <div class="card">
+   <div class="score-ex"><b>分數</b> = 模型的平均誤差 ÷「不預測」的平均誤差（不預測 = 直接說「之後跟現在一樣」）<br><b>小於 1</b> 代表模型比不預測準；<b>越小越好</b>。</div>
+   <button class="btn pri" id="btTune">自動調整：試 81 組參數，找分數最小的</button>
+   <details class="fold2"><summary>手動調整參數</summary>
+    <div class="bp" id="btParams"></div>
+    <div class="bp-btns"><button class="btn" id="btRun">用這組參數回測</button><button class="btn ghost" id="btDef">恢復預設值</button></div>
+    <p class="note">每隔 <select id="btStep"><option value="10">10 分鐘</option><option value="30" selected>30 分鐘</option><option value="60">1 小時</option></select> 假裝預測一次（越短越細，但越慢）。</p>
+   </details>
+  </div>
+  <div id="btOut" class="empty">先完成第 1 步（放入長期紀錄 CSV）</div>
+ </div>
+
+ <div class="wz" id="wz4">
+  <div class="wz-h"><b class="wz-n">4</b><div><h3>套用到 ESP32</h3><p>把找到的參數送回氣象站，之後的預測就用新參數。</p></div></div>
+  <div class="card">
+   <label class="bp-esp">氣象站網址（連熱點用 http://192.168.4.1，同一個 Wi-Fi 用 http://weather.local）<input id="btEsp" value="http://192.168.4.1" autocomplete="off"></label>
+   <div id="apOut" class="note">先做第 3 步「自動調整」。</div>
+   <ol class="note" style="padding-left:20px;line-height:1.8"><li>按「套用到 ESP32」會開氣象站網頁的「管理」頁，6 個參數已經填好。</li><li>輸入熱點密碼，按「套用」。參數存在 ESP32，重開機也不會消失。</li><li>在「管理」頁按「準確度統計歸零」，讓「準不準」重新累計，才看得出新參數的效果。</li></ol>
+  </div>
+ </div>
 </section>
 
 <!-- ===== 匯出 ===== -->
-<section id="export">
+<section id="export" data-mode="data">
  <h2>匯出</h2>
  <div class="grid2 btns">
   <button class="btn" id="exClean">清理後的合併 CSV</button>

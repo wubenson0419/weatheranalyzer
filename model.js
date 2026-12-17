@@ -12,8 +12,9 @@ const BIN_S = 300, NBIN = 288, MIN_BINS = 36, STEP_MIN = 15, STEPS = 12;
 // 可調參數（和 ESP32 predict.h 的 PredParams 相同；預設值也相同）
 const DEF = { tauFull: 12, tauTrend: 3, fullSpanH: 12, damp: 0.75, anchorH: 2, ridge: 0.001 };
 const PK = ['tauFull', 'tauTrend', 'fullSpanH', 'damp', 'anchorH', 'ridge'];   // 順序 = ESP32 網址 ?predcfg= 的順序
-const PN = { tauFull: '權重時間常數（完整）', tauTrend: '權重時間常數（趨勢）', fullSpanH: '完整模型門檻', damp: '阻尼趨勢', anchorH: '偏移衰減', ridge: 'Ridge' };
+const PN = { tauFull: '記憶長度（滿 12 小時後）', tauTrend: '記憶長度（資料還少時）', fullSpanH: '滿幾小時才加日夜波浪', damp: '斜線多快變平', anchorH: '多久改成相信曲線', ridge: '煞車大小（ridge）' };
 const PU = { tauFull: '小時', tauTrend: '小時', fullSpanH: '小時', damp: '小時', anchorH: '小時', ridge: '× Σw' };
+let MXI = null;
 let model = null, mhist = null, mVar = 'temp', hVar = 'temp', hWhat = 'b', bt = null, btVar = 'temp';
 
 // ---------- 和 ESP32 相同的算法 ----------
@@ -107,6 +108,8 @@ function hoursAxis(min, max) {
   return { type: 'linear', min, max, grid: GRID, ticks: { ...TICK, stepSize: max - min > 12 ? 3 : 1, callback: v => v === 0 ? '現在' : (v > 0 ? '+' : '') + v + ' 時' } };
 }
 function renderModel() {
+  wzStatus();
+  if (model) { if (!MXI) MXI = MX($('mxBox')); MXI.set(model); }
   const box = $('mOut');
   if (!model) { box.className = 'empty'; box.innerHTML = '匯入 ESP32 網頁「預測 → 匯出模型」下載的 model.json（係數紀錄 model_history.csv 也可以一起放）'; renderHist(); return; }
   const m = model, full = m.full, made = m.made || '（ESP32 當時沒有正確時間）', MP = { ...DEF, ...(m.params || {}) };
@@ -271,7 +274,7 @@ function needPrep() {
   return prep;
 }
 $('btRun').onclick = () => {
-  if (!merged.length) { $('btOut').className = 'empty'; $('btOut').innerHTML = '先在最上面「檔案」載入 CSV 長期紀錄'; return; }
+  if (!merged.length) { $('btOut').className = 'empty'; $('btOut').innerHTML = '先完成第 1 步：放入長期紀錄 CSV'; return; }
   const P = getParamInputs();
   if (!P) { $('btOut').className = 'empty'; $('btOut').innerHTML = '參數要是正數'; return; }
   $('btOut').className = 'empty'; $('btOut').innerHTML = '計算中…';
@@ -281,7 +284,7 @@ $('btRun').onclick = () => {
 // 試的組合（81 組）；ridge 和完整模型門檻影響小，用目前輸入框的值
 const TUNE = { tauFull: [6, 12, 24], tauTrend: [1.5, 3, 6], damp: [0.5, 1, 2], anchorH: [1, 2, 4] };
 $('btTune').onclick = () => {
-  if (!merged.length) { $('btOut').className = 'empty'; $('btOut').innerHTML = '先在最上面「檔案」載入 CSV 長期紀錄'; return; }
+  if (!merged.length) { $('btOut').className = 'empty'; $('btOut').innerHTML = '先完成第 1 步：放入長期紀錄 CSV'; return; }
   const pr = needPrep();
   if (pr.err) { bt = { err: pr.err }; renderBt(); return; }
   const combos = [];
@@ -320,17 +323,33 @@ function renderBt() {
   const cell = (m, p) => m == null ? '<td>--</td><td>--</td>' : '<td' + (m <= p ? ' style="color:var(--ok);font-weight:700"' : '') + '>' + m.toFixed(3) + '</td><td' + (p < m ? ' style="color:var(--ok);font-weight:700"' : '') + '>' + p.toFixed(3) + '</td>';
   const pct = (a, n) => n ? Math.round(a / n * 100) + '%' : '--';
   const pstr = P => PK.map(k => PN[k] + ' ' + P[k]).join('、');
+  wzStatus();
+  const verdict = (() => {
+    const sc = bt.score; if (sc == null) return '';
+    const good = sc < 1, pctv = Math.round(Math.abs(1 - sc) * 100);
+    let h = '<div class="verdict ' + (good ? 'good' : 'bad') + '">' + (tune && tune.top[0] === bt ? '自動調整找到的最好一組：' : '這組參數：') + '分數 <b class="n">' + sc.toFixed(3) + '</b><br>' +
+      (good ? '比「不預測」準約 ' + pctv + '%，可以用。' : '比「不預測」差約 ' + pctv + '%（模型還沒贏）。');
+    if (tune && tune.top[0] === bt && tune.cur.score != null) h += '<br>原本的參數分數 ' + tune.cur.score.toFixed(3) + (sc < tune.cur.score - 0.005 ? '，新的比較好。' : '，差不多，不一定要改。');
+    if (!good) h += '<br><small>通常是資料太短（建議 2 天以上）或天氣太穩定。先別套用，累積更多資料再調。</small>';
+    return h + '</div>';
+  })();
+  const ap = $('apOut');
+  if (tune && tune.top[0]) {
+    const best = tune.top[0];
+    ap.className = ''; ap.innerHTML = (best.score >= 1 ? '<p class="note" style="color:var(--warn)">最好的一組也還沒贏過「不預測」，建議先別套用。</p>' : '') +
+      '<a class="btn pri" style="text-decoration:none;margin-top:8px" href="' + esc(predcfgUrl(best.P)) + '">套用到 ESP32（' + PK.map(k => best.P[k]).join('、') + '）</a>' +
+      '<p class="note">要和氣象站在同一個網路，或連著它的熱點，才打得開。</p>';
+  }
   let tuneHtml = '';
   if (tune && tune.top[0] === bt) {
-    tuneHtml = '<div class="card tbl"><div class="ch-hd"><b>自動調整結果（試了 ' + tune.n + ' 組）</b></div><table><thead><tr><th>#</th><th>分數</th>' + PK.map(k => '<th>' + PN[k] + '</th>').join('') + '</tr></thead><tbody>' +
+    tuneHtml = '<details class="card tbl fold"><summary>自動調整：前幾名和原本參數（試了 ' + tune.n + ' 組）</summary><table><thead><tr><th>#</th><th>分數</th>' + PK.map(k => '<th>' + PN[k] + '</th>').join('') + '</tr></thead><tbody>' +
       tune.top.map((r, i) => '<tr><td>' + (i + 1) + '</td><td' + (i ? '' : ' style="color:var(--ok);font-weight:700"') + '>' + r.score.toFixed(3) + '</td>' + PK.map(k => '<td>' + r.P[k] + '</td>').join('') + '</tr>').join('') +
       '<tr><td>原本</td><td>' + (tune.cur.score == null ? '--' : tune.cur.score.toFixed(3)) + '</td>' + PK.map(k => '<td>' + tune.cur.P[k] + '</td>').join('') + '</tr></tbody></table>' +
       '<p class="note">分數 = 模型誤差 ÷ 不預測的誤差（溫濕壓、1 和 3 小時平均），越小越好，小於 1 才算比不預測準。最好的那組已經填進上面的參數。' +
       (tune.top[0].score >= 1 ? '<b>最好的一組也沒有比不預測準（分數 ≥ 1），通常是資料太少、還不到 12 小時，建議先別套用，累積更多資料再調。</b>' : tune.cur.score != null && tune.top[0].score > tune.cur.score - 0.01 ? '<b>和原本差不多，不一定要改。</b>' : '') + '資料越多（建議 2 天以上）結果越可信；資料少時容易「只對這幾天準」。</p>' +
-      '<a class="btn" style="display:block;text-align:center;text-decoration:none;margin-top:6px" href="' + esc(predcfgUrl(tune.top[0].P)) + '">套用到 ESP32（會開氣象站網頁，填好參數）</a>' +
-      '<p class="note">要和氣象站在同一個網路（或連著它的熱點）才打得開。</p></div>';
+      '</details>';
   }
-  box.innerHTML = tuneHtml + '<div class="kpis"><div class="kpi"><span>建模次數</span><b>' + bt.series.length + '</b><small>其中完整模型 ' + bt.fullN + ' 次</small></div>' +
+  box.innerHTML = verdict + tuneHtml + '<div class="kpis" style="margin-top:12px"><div class="kpi"><span>建模次數</span><b>' + bt.series.length + '</b><small>其中完整模型 ' + bt.fullN + ' 次</small></div>' +
     '<div class="kpi"><span>分數（越小越好）</span><b>' + (bt.score == null ? '--' : bt.score.toFixed(3)) + '</b><small>模型誤差 ÷ 不預測誤差</small></div>' +
     '<div class="kpi"><span>氣壓趨勢猜中：模型</span><b>' + pct(bt.tm, bt.tn) + '</b><small>' + bt.tm + '/' + bt.tn + '（預測的未來 3 小時）</small></div>' +
     '<div class="kpi"><span>氣壓趨勢猜中：MSP430 做法</span><b>' + pct(bt.tp, bt.tn) + '</b><small>' + bt.tp + '/' + bt.tn + '（把過去 3 小時當未來）</small></div></div>' +
@@ -353,5 +372,25 @@ function renderBt() {
 
 // 合併的資料變了 → 回測結果作廢
 const _renderAll = renderAll;
-renderAll = function (mds) { _renderAll(mds); prep = null; tune = null; if (bt) { bt = null; $('btOut').className = 'empty'; $('btOut').innerHTML = '資料變了，請重新按「開始回測」'; } };
+renderAll = function (mds) { _renderAll(mds); prep = null; tune = null; wzStatus(); if (bt) { bt = null; $('btOut').className = 'empty'; $('btOut').innerHTML = '資料變了，請重新按「自動調整」'; } };
+// ---------- 調模型：步驟狀態 ----------
+function wzStatus() {
+  const n = merged.filter(r => !r.flagged).length;
+  const h = merged.length ? (merged[merged.length - 1].t - merged[0].t) / 3600e3 : 0;
+  const c = $('s1csv'), m = $('s1m');
+  if (c) { c.textContent = n ? files.length + ' 個檔案・' + n + ' 筆・約 ' + h.toFixed(1) + ' 小時' + (h < 48 ? '（少於 2 天，結果僅供參考）' : '') : '還沒放'; c.className = n ? 'ok' : ''; }
+  if (m) { m.textContent = model ? model.name + '（' + (model.made || '時間未知') + '）' : '還沒放（可以跳過，但第 2 步需要它）'; m.className = model ? 'ok' : ''; }
+  const done = [!!n, !!model, !!bt, !!(tune && tune.top[0])];
+  done.forEach((d, i) => { const w = $('wz' + (i + 1)); if (w) w.classList.toggle('done', d); const li = document.querySelector('#wzOv li[data-s="' + (i + 1) + '"]'); if (li) li.classList.toggle('done', d); });
+}
+// ---------- 兩種模式 ----------
+function setMode(md, noScroll) {
+  document.body.dataset.mode = md;
+  document.querySelectorAll('.modes button').forEach(b => b.classList.toggle('on', b.dataset.mode === md));
+  if (!noScroll) scrollTo(0, 0);
+  if (md === 'model' && MXI) setTimeout(() => MXI.draw(), 30);
+  try { history.replaceState(null, '', md === 'model' ? '#model' : location.pathname); } catch (e) {}
+}
+document.querySelectorAll('.modes button').forEach(b => b.onclick = () => setMode(b.dataset.mode));
+setMode(/^#(model|wz\d)/.test(location.hash) ? 'model' : 'data', true);
 renderModel();
